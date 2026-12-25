@@ -26,6 +26,7 @@ type ClientMsg =
       greeting?: string
     }
   | { type: 'audio'; data: string }
+  | { type: 'frame'; data: string }
   | { type: 'text'; text: string; silent?: boolean }
   | { type: 'image'; data: string; task?: string }
   | { type: 'stop' }
@@ -295,6 +296,17 @@ How to behave on this live call:
         try {
           liveSession.sendRealtimeInput({
             audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+          })
+        } catch {}
+      } else if (
+        msg.type === 'frame' &&
+        typeof msg.data === 'string' &&
+        msg.data.length < 1100000 &&
+        /^\/9j\/[a-zA-Z0-9+/=]+$/.test(msg.data)
+      ) {
+        try {
+          liveSession.sendRealtimeInput({
+            video: { data: msg.data, mimeType: 'image/jpeg' },
           })
         } catch {}
       } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {

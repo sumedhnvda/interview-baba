@@ -250,6 +250,16 @@ function App({ plan, back }: { plan: Plan; back: () => void }) {
     taskLabel: currentTaskTitle + (currentTaskBrief ? ' — ' + currentTaskBrief : ''),
     ai,
     blocked: modal === 'end' || done,
+    liveActive,
+    onSendLiveFrame: live.sendVideoFrame,
+    onLiveShareStart: () => {
+      live.sendText(
+        `[System update: The candidate just shared their screen for "${currentTaskTitle}". Briefly confirm in one short sentence that you can see their screen now and mention one thing visible if clear.]`,
+      )
+    },
+    onLiveShareStop: () => {
+      live.sendText('[System update: The candidate stopped sharing their screen.]')
+    },
     onFeedback: (text) => {
       say('Screen feedback · ' + text, undefined, 'Maya', true)
       if (live.status === 'live') {
@@ -264,6 +274,13 @@ function App({ plan, back }: { plan: Plan; back: () => void }) {
       warn(msg)
     },
   })
+
+  // Whenever the candidate starts speaking while sharing their screen, push a fresh frame immediately
+  useEffect(() => {
+    if (live.userSpeaking && screen.sharing && liveActive) {
+      screen.pushLiveFrame(true)
+    }
+  }, [live.userSpeaking, screen.sharing, liveActive, screen.pushLiveFrame])
 
   useEffect(() => {
     fetch('/api/status')
@@ -890,7 +907,7 @@ function App({ plan, back }: { plan: Plan; back: () => void }) {
               <div className="screen-toolbar">
                 <span className="screen-live-pill">
                   <i />
-                  Sharing screen
+                  {screen.liveVision ? 'Maya can see your screen' : 'Sharing screen'}
                 </span>
                 <div className="row screen-toolbar-actions">
                   {ai && (

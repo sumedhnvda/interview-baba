@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiHeaders, readApiError } from './api'
 
 export type ScreenShareController = {
   sharing: boolean
+  liveVision: boolean
   auto: boolean
   pending: boolean
   count: number
@@ -14,6 +15,7 @@ export type ScreenShareController = {
   start: () => Promise<void>
   stop: () => void
   inspect: () => Promise<void>
+  pushLiveFrame: (force?: boolean) => boolean
   toggleAuto: () => void
   pauseAuto: () => void
   floatMaya: () => Promise<void>
@@ -23,16 +25,25 @@ export function useScreenShare({
   taskLabel,
   ai,
   blocked,
+  liveActive = false,
+  onSendLiveFrame,
+  onLiveShareStart,
+  onLiveShareStop,
   onFeedback,
   onRateLimit,
 }: {
   taskLabel: string
   ai: boolean
   blocked: boolean
+  liveActive?: boolean
+  onSendLiveFrame?: (jpegBase64: string) => boolean
+  onLiveShareStart?: () => void
+  onLiveShareStop?: () => void
   onFeedback: (text: string) => void
   onRateLimit?: (seconds: number, message: string) => void
 }): ScreenShareController {
   const [sharing, setSharing] = useState(false)
+  const [liveVision, setLiveVision] = useState(false)
   const [auto, setAuto] = useState(false)
   const [pending, setPending] = useState(false)
   const [count, setCount] = useState(0)
@@ -46,11 +57,23 @@ export function useScreenShare({
   const popupRef = useRef<Window | null>(null)
   const activeRef = useRef(false)
   const aliveRef = useRef(true)
+  const announcedLiveRef = useRef(false)
+  const lastFrameHashRef = useRef('')
+  const lastFrameSentAtRef = useRef(0)
+
   const taskRef = useRef(taskLabel)
+  const liveActiveRef = useRef(liveActive)
+  const sendLiveFrameRef = useRef(onSendLiveFrame)
+  const liveStartRef = useRef(onLiveShareStart)
+  const liveStopRef = useRef(onLiveShareStop)
   const feedbackRef = useRef(onFeedback)
   const rateLimitRef = useRef(onRateLimit)
 
   taskRef.current = taskLabel
+  liveActiveRef.current = liveActive
+  sendLiveFrameRef.current = onSendLiveFrame
+  liveStartRef.current = onLiveShareStart
+  liveStopRef.current = onLiveShareStop
   feedbackRef.current = onFeedback
   rateLimitRef.current = onRateLimit
 
@@ -65,6 +88,71 @@ export function useScreenShare({
         ).documentPictureInPicture
       : undefined
 
+  const captureFrame = useCallback((maxW: number, maxH: number, quality: number) => {
+    const v = videoRef.current
+    const stream = streamRef.current
+    if (!v || !stream) return null
+    const track = stream.getVideoTracks()[0]
+    if (!track || track.muted || track.readyState !== 'live' || !v.videoWidth || v.readyState < 2) {
+      return null
+    }
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(1, maxW / v.videoWidth, maxH / v.videoHeight)
+    canvas.width = Math.max(1, Math.round(v.videoWidth * scale))
+    canvas.height = Math.max(1, Math.round(v.videoHeight * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+    const image = canvas.toDataURL('image/jpeg', quality).split(',')[1]
+    if (!image || image.length > 1100000) return null
+
+    // Lightweight 16x9 brightness fingerprint so unchanged idle screens skip redundant frames
+    const tiny = document.createElement('canvas')
+    tiny.width = 16
+    tiny.height = 9
+    const tctx = tiny.getContext('2d')
+    let hash = ''
+    if (tctx) {
+      tctx.drawImage(canvas, 0, 0, 16, 9)
+      const data = tctx.getImageData(0, 0, 16, 9).data
+      const buckets: number[] = []
+      for (let i = 0; i < data.length; i += 16) {
+        buckets.push((data[i] + data[i + 1] + data[i + 2]) >> 5)
+      }
+      hash = buckets.join(',')
+    }
+    return { image, hash }
+  }, [])
+
+  const pushLiveFrame = useCallback(
+    (force = false): boolean => {
+      if (!liveActiveRef.current || !sendLiveFrameRef.current || !streamRef.current) return false
+      const frame = captureFrame(1024, 640, 0.72)
+      if (!frame) return false
+      const now = Date.now()
+      const changed = !frame.hash || frame.hash !== lastFrameHashRef.current
+      const stale = now - lastFrameSentAtRef.current >= 10000
+      if (!force && !changed && !stale) return false
+
+      const ok = sendLiveFrameRef.current(frame.image)
+      if (ok) {
+        lastFrameHashRef.current = frame.hash
+        lastFrameSentAtRef.current = now
+        setLiveVision(true)
+        if (!announcedLiveRef.current) {
+          announcedLiveRef.current = true
+          window.setTimeout(() => {
+            if (aliveRef.current && streamRef.current && liveActiveRef.current) {
+              liveStartRef.current?.()
+            }
+          }, 350)
+        }
+      }
+      return ok
+    },
+    [captureFrame],
+  )
+
   function pauseAuto() {
     activeRef.current = false
     setAuto(false)
@@ -74,6 +162,7 @@ export function useScreenShare({
   }
 
   function stop() {
+    const wasLiveVision = announcedLiveRef.current
     pauseAuto()
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
@@ -81,8 +170,15 @@ export function useScreenShare({
     popupRef.current = null
     setCompanion(null)
     if (videoRef.current) videoRef.current.srcObject = null
+    announcedLiveRef.current = false
+    lastFrameHashRef.current = ''
+    lastFrameSentAtRef.current = 0
+    setLiveVision(false)
     setSharing(false)
     setNotice('')
+    if (wasLiveVision && liveActiveRef.current) {
+      liveStopRef.current?.()
+    }
   }
 
   useEffect(() => {
@@ -114,9 +210,35 @@ export function useScreenShare({
     return () => clearInterval(timer)
   }, [auto, ai, sharing, blocked])
 
+  // Stream live screen frames automatically to Gemini Live whenever sharing + live voice is active!
+  useEffect(() => {
+    if (!sharing || !liveActive || blocked) {
+      setLiveVision(false)
+      return
+    }
+    // Wait briefly for the <video> element to have ready frames, then push immediately
+    let attempts = 0
+    const boot = setInterval(() => {
+      attempts++
+      if (pushLiveFrame(true) || attempts >= 20) clearInterval(boot)
+    }, 200)
+    const loop = setInterval(() => {
+      pushLiveFrame(false)
+    }, 2500)
+    return () => {
+      clearInterval(boot)
+      clearInterval(loop)
+    }
+  }, [sharing, liveActive, blocked, pushLiveFrame])
+
   // Keep video element synced whenever stage mounts/updates
   useEffect(() => {
-    if (sharing && videoRef.current && streamRef.current && videoRef.current.srcObject !== streamRef.current) {
+    if (
+      sharing &&
+      videoRef.current &&
+      streamRef.current &&
+      videoRef.current.srcObject !== streamRef.current
+    ) {
       videoRef.current.srcObject = streamRef.current
       void videoRef.current.play().catch(() => {})
     }
@@ -137,6 +259,9 @@ export function useScreenShare({
         media.getTracks().forEach((t) => t.stop())
         return
       }
+      announcedLiveRef.current = false
+      lastFrameHashRef.current = ''
+      lastFrameSentAtRef.current = 0
       streamRef.current = media
       media.getVideoTracks()[0].addEventListener('ended', stop, { once: true })
       setSharing(true)
@@ -154,29 +279,24 @@ export function useScreenShare({
   }
 
   async function inspect() {
-    const v = videoRef.current
-    if (!ai || !streamRef.current || requestRef.current || !v) return
-    const track = streamRef.current.getVideoTracks()[0]
-    if (!track || track.muted || track.readyState !== 'live' || !v.videoWidth || v.readyState < 2) {
+    if (!ai || !streamRef.current || requestRef.current) return
+    const frame = captureFrame(1440, 1050, 0.78)
+    if (!frame) {
       pauseAuto()
       setNotice('No visible frame yet. Make sure the shared window is open.')
       return
     }
+    // Also push this fresh frame into Gemini Live so Maya's live visual context is synced
+    if (liveActiveRef.current) sendLiveFrameRef.current?.(frame.image)
+
     const ctl = (requestRef.current = new AbortController())
     setPending(true)
     setNotice('')
     try {
-      const canvas = document.createElement('canvas')
-      const scale = Math.min(1, 1440 / v.videoWidth, 1050 / v.videoHeight)
-      canvas.width = Math.round(v.videoWidth * scale)
-      canvas.height = Math.round(v.videoHeight * scale)
-      canvas.getContext('2d')!.drawImage(v, 0, 0, canvas.width, canvas.height)
-      const image = canvas.toDataURL('image/jpeg', 0.78).split(',')[1]
-      if (image.length > 1100000) throw Error('Frame too large')
       const r = await fetch('/api/observe', {
         method: 'POST',
         headers: apiHeaders(),
-        body: JSON.stringify({ image, task: taskRef.current }),
+        body: JSON.stringify({ image: frame.image, task: taskRef.current }),
         signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(22000)]),
       })
       if (!r.ok) {
@@ -251,6 +371,7 @@ export function useScreenShare({
 
   return {
     sharing,
+    liveVision,
     auto,
     pending,
     count,
@@ -262,6 +383,7 @@ export function useScreenShare({
     start,
     stop,
     inspect,
+    pushLiveFrame,
     toggleAuto,
     pauseAuto,
     floatMaya,

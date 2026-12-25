@@ -27,11 +27,13 @@ export type LiveCallController = {
   toggleMic: () => Promise<void>
   setVoiceEnabled: (enabled: boolean) => void
   sendText: (text: string) => boolean
+  sendVideoFrame: (jpegBase64: string) => boolean
   sendScreenFrame: (jpegBase64: string, task: string) => boolean
 }
 
 type LiveTransport = {
   sendAudio: (b64: string) => void
+  sendFrame: (b64: string) => void
   sendText: (text: string) => void
   sendImage: (b64: string, task: string) => void
   close: () => void
@@ -520,6 +522,13 @@ export function useLiveCall({
                 })
               } catch {}
             },
+            sendFrame: (data) => {
+              try {
+                liveSession!.sendRealtimeInput({
+                  video: { data, mimeType: 'image/jpeg' },
+                })
+              } catch {}
+            },
             sendText: (text) => {
               try {
                 liveSession!.sendClientContent({
@@ -576,6 +585,9 @@ export function useLiveCall({
       transportRef.current = {
         sendAudio: (data) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'audio', data }))
+        },
+        sendFrame: (data) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'frame', data }))
         },
         sendText: (text) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'text', text }))
@@ -657,11 +669,23 @@ export function useLiveCall({
     return true
   }, [status])
 
-  const sendScreenFrame = useCallback((jpegBase64: string, task: string): boolean => {
-    if (!transportRef.current || status !== 'live') return false
-    transportRef.current.sendImage(jpegBase64, task)
-    return true
-  }, [status])
+  const sendVideoFrame = useCallback(
+    (jpegBase64: string): boolean => {
+      if (!transportRef.current || status !== 'live') return false
+      transportRef.current.sendFrame(jpegBase64)
+      return true
+    },
+    [status],
+  )
+
+  const sendScreenFrame = useCallback(
+    (jpegBase64: string, task: string): boolean => {
+      if (!transportRef.current || status !== 'live') return false
+      transportRef.current.sendImage(jpegBase64, task)
+      return true
+    },
+    [status],
+  )
 
   return {
     status,
@@ -676,6 +700,7 @@ export function useLiveCall({
     toggleMic,
     setVoiceEnabled,
     sendText,
+    sendVideoFrame,
     sendScreenFrame,
   }
 }
