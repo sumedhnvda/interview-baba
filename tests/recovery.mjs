@@ -1,0 +1,46 @@
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
+const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome' })
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+const base = process.env.TEST_URL ?? 'http://127.0.0.1:4317/'
+page.setDefaultTimeout(7000)
+const click = (name) => page.getByRole('button', { name, exact: true }).last().click()
+const state = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('baba.session.v3')))
+try {
+  await page.route('**/api/status', (route) => route.fulfill({ json: { configured: true } }))
+  await page.route('**/api/maya', (route) => route.abort())
+  await page.routeWebSocket('**/api/live', (ws) => ws.close())
+  await page.goto(base)
+  await click('Try a sample')
+  await click('Start mock interview')
+  await click('Join interview call')
+  await page.getByRole('button', { name: 'Chat' }).click()
+  await page.getByLabel('Message Maya').fill('Can you clarify?')
+  await click('Send message')
+  await page.getByText('Local fallback', { exact: true }).waitFor()
+  await page.getByLabel('Message Maya').fill('I am stuck')
+  await click('Send message')
+  await page.getByText('Quick warm-up').waitFor()
+  await click('Go back')
+  await page.getByRole('tab', { name: 'Task' }).click()
+  for (let i = 0; i < 2; i++) {
+    await click('Submit')
+    await click('Move on')
+  }
+  await page.locator('.sidebar-body .options button').nth(1).click()
+  await click('Check answer')
+  await page.getByRole('dialog').waitFor()
+  await page.reload()
+  await click('Continue')
+  assert.deepEqual((await state()).answers, [1, null])
+  await click('Open sidebar')
+  await click('Skip question')
+  await click('Skip')
+  await click('Skip')
+  await page.getByText('Interview review', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  assert.equal((await state()).step, 6)
+  console.log('Mobile, Gemini outage, stuck message, reload after MCQ, and skips passed')
+} finally {
+  await browser.close()
+}
