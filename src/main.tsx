@@ -888,7 +888,7 @@ function App({ plan, back }: { plan: Plan; back: () => void }) {
       <div className={'call-body' + (panel ? ' has-sidebar' : '')}>
         {/* Main Video Call Stage */}
         <section className="call-stage" aria-label="Video call stage">
-          {panel !== 'task' && (
+          {panel !== 'task' && !screen.sharing && (
             <div className="stage-banner">
               <span className="stage-banner-dot" aria-hidden="true" />
               <span className="stage-banner-text">
